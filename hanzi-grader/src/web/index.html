@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hanzi Grader Workbench</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>Hanzi Grader Workbench</h1>
+    <div class="status-bar">
+      <span id="status-text">Loading WASM &amp; hanzi_refs.bin...</span>
+      <button id="btn-export-bin" disabled>Export Updated .bin</button>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <section class="panel">
+      <div class="target-bar">
+        <label for="target-input">Target Character:</label>
+        <input id="target-input" type="text" value="土" maxlength="1" />
+        <button id="btn-load-char">Load</button>
+        <label class="checkbox-inline">
+          <input id="toggle-ghost" type="checkbox" /> Show Trace Guide
+        </label>
+      </div>
+
+      <div class="canvas-wrapper">
+        <svg id="guide-svg" viewBox="0 0 1024 1024" class="hidden"></svg>
+        <canvas id="draw-canvas" width="400" height="400"></canvas>
+      </div>
+
+      <div class="controls">
+        <button id="btn-undo">Undo Stroke</button>
+        <button id="btn-clear">Clear</button>
+        <button id="btn-grade" class="primary">Grade</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Grading Result: <span id="grade-badge">—</span></h2>
+      <div class="feedback-wrapper">
+        <svg id="feedback-svg" viewBox="0 0 1024 1024"></svg>
+      </div>
+      <p class="hint">Hover or click an error below to highlight strokes &amp; direction:</p>
+      <ul id="error-list" class="error-list"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Grading Thresholds</h2>
+      <div id="sliders-container" class="sliders-container"></div>
+      <button id="btn-reset-config">Reset Defaults</button>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

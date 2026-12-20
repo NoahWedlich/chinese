@@ -1,7 +1,8 @@
+use serde::{Deserialize, Serialize};
 
 use std::ops;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct Point {
     x: f32,
     y: f32,
@@ -141,21 +142,28 @@ impl Rect {
 pub struct Stroke {
     points: Vec<Point>,
     tangents: Vec<Point>,
-    centroid: Point,
-    length: f32,
-    chord: Point,
+    centroid: Point
 }
 
 #[derive(Debug, Clone)]
 pub struct DTWMetrics {
-    total_cost: f32,
-    avg_angle_error: f32,
-    centroid_error: f32,
-    max_local_error: f32,
+    pub total_cost: f32,
+    pub avg_angle_error: f32,
+    pub centroid_error: f32,
+    pub max_local_error: f32,
+    pub is_reversed: bool,
 }
 
 impl Stroke {
     pub fn new(points: &[Point], min_dist: f32, max_dist: f32) -> Self {
+        if points.is_empty() {
+            return Self {
+                points: vec![Point::new(0.0, 0.0), Point::new(1e-5, 0.0)],
+                tangents: vec![Point::new(1.0, 0.0), Point::new(1.0, 0.0)],
+                centroid: Point::new(0.0, 0.0)
+            };
+        }
+        
         let mut sampled = Vec::with_capacity(points.len());
         sampled.push(points[0]);
         
@@ -193,47 +201,37 @@ impl Stroke {
         }
         
         if sampled.len() < 2 {
-            panic!("Stroke must have at least 2 points");
+            sampled.push(sampled[0] + Point::new(1e-5, 0.0));
         }
         
         let mut tangents = Vec::with_capacity(sampled.len());
         let mut centroid = Point::new(0.0, 0.0);
-        let mut arc_length = 0.0;
         
         for i in 0..sampled.len() {
             let point = sampled[i];
             
             centroid = centroid + point;
             
-            let tangent ;
-            if i == 0 {
-                tangent = sampled[i + 1] - point;
+            let tangent = if i == 0 {
+                sampled[i + 1] - point
+            } else if i == sampled.len() - 1 {
+                point - sampled[i - 1]
             } else {
-                if i == sampled.len() - 1 {
-                    tangent = point - sampled[i - 1];
-                    arc_length += sampled[i - 1].distance(&point);
-                } else {
-                    tangent = sampled[i + 1] - sampled[i - 1];
-                    arc_length += sampled[i - 1].distance(&point);
-                }
+                sampled[i + 1] - sampled[i - 1]
             };
             tangents.push(tangent.normalize());
         }
         
         centroid = centroid * (1.0 / sampled.len() as f32);
         
-        let chord = sampled[sampled.len() - 1] - sampled[0];
-        
         Self {
             points: sampled,
             tangents,
-            centroid,
-            length: arc_length,
-            chord
+            centroid
         }
     }
     
-    pub fn dtw(&self, other: &Stroke, angle_weight: f32) -> DTWMetrics {
+    pub fn directional_dtw(&self, other: &Stroke, angle_weight: f32, reverse: bool) -> DTWMetrics {
         let m = self.points.len();
         let n = other.points.len();
         
@@ -248,15 +246,21 @@ impl Stroke {
         let mut dp_buffer = vec![vec![DWTCell::default(); n]; m];
         
         for i in 0..m {
+            let point_a = self.points[i] - self.centroid;
+            let tangent_a = self.tangents[i];
+            
             for j in 0..n {
-                let point_a = self.points[i] - self.centroid;
-                let point_b = other.points[j] - other.centroid;
+                let other_idx = if reverse { n - 1 - j } else { j };
+                
+                let point_b = other.points[other_idx] - other.centroid;
+                let tangent_b = if reverse {
+                    other.tangents[other_idx] * -1.0
+                } else {
+                    other.tangents[other_idx]
+                };
+
                 let dist = point_a.distance(&point_b);
-                
-                let tangent_a = self.tangents[i];
-                let tangent_b = other.tangents[j];
                 let angle_error = 1.0 - tangent_a.dot(&tangent_b).clamp(-1.0, 1.0);
-                
                 let step_cost = dist + angle_weight * angle_error;
                 
                 let mut previous_cell = None;
@@ -265,23 +269,21 @@ impl Stroke {
                 }
                 
                 if i > 0 {
-                    if let Some(ref mut cell) = previous_cell {
-                        if dp_buffer[i-1][j].cum_cost < cell.cum_cost {
-                            *cell = dp_buffer[i-1][j];
-                        }
-                    } else {
-                        previous_cell = Some(dp_buffer[i-1][j]);
-                    }
+                    let top = dp_buffer[i - 1][j];
+                    previous_cell = Some(match previous_cell {
+                        Some(c) if top.cum_cost < c.cum_cost => top,
+                        Some(c) => c,
+                        None => top,
+                    });
                 }
                 
                 if i > 0 && j > 0 {
-                    if let Some(ref mut cell) = previous_cell {
-                        if dp_buffer[i-1][j-1].cum_cost < cell.cum_cost {
-                            *cell = dp_buffer[i-1][j-1];
-                        }
-                    } else {
-                        previous_cell = Some(dp_buffer[i-1][j-1]);
-                    }
+                    let diag = dp_buffer[i - 1][j - 1];
+                    previous_cell = Some(match previous_cell {
+                        Some(c) if diag.cum_cost < c.cum_cost => diag,
+                        Some(c) => c,
+                        None => diag,
+                    });
                 }
                 
                 dp_buffer[i][j] = if let Some(ref mut cell) = previous_cell {
@@ -313,71 +315,139 @@ impl Stroke {
             total_cost,
             avg_angle_error,
             max_local_error,
-            centroid_error
+            centroid_error,
+            is_reversed: reverse
         }
     }
     
-    pub fn is_accent(&self) -> bool {
-        self.length < 0.05
-    }
+    pub fn bidirectional_dtw(&self, other: &Stroke, angle_weight: f32) -> DTWMetrics {
+        let forward = self.directional_dtw(other, angle_weight, false);
+        let backward = self.directional_dtw(other, angle_weight, true);
 
-    pub fn is_line(&self) -> bool {
-        !self.is_accent() && self.chord.magnitude() >= self.length * 0.95
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd)]
-pub enum Constraint {
-    Equal,
-    Shorter,
-    Longer
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProportionConstraint {
-    stroke_a: usize,
-    stroke_b: usize,
-    constraint: Constraint,
-}
-
-impl ProportionConstraint {
-    pub fn offset_strokes(&self, offset: usize) -> ProportionConstraint {
-        ProportionConstraint {
-            stroke_a: self.stroke_a + offset,
-            stroke_b: self.stroke_b + offset,
-            constraint: self.constraint
+        if backward.total_cost + 0.08 < forward.total_cost {
+            backward
+        } else {
+            forward
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+fn solve_hungarian(cost_matrix: &[Vec<f32>]) -> Vec<usize> {
+    let n = cost_matrix.len();
+    
+    if n == 0 {
+        return Vec::new();
+    }
+    
+    let mut u = vec![0.0_f32; n + 1];
+    let mut v = vec![0.0_f32; n + 1];
+    let mut p = vec![0_usize; n + 1];
+    
+    let mut way = vec![0_usize; n + 1];
+    
+    for i in 1..=n {
+        p[0] = i;
+        
+        let mut j0 = 0_usize;
+        let mut minv = vec![f32::INFINITY; n + 1];
+        let mut used = vec![false; n + 1];
+        
+        loop {
+            used[j0] = true;
+            
+            let i0 = p[j0];
+            
+            let mut delta = f32::INFINITY;
+            let mut j1 = 0_usize;
+            
+            for j in 1..=n {
+                if !used[j] {
+                    let cur = cost_matrix[i0 - 1][j - 1] - u[i0] - v[j];
+                    
+                    if cur < minv[j] {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    
+                    if minv[j] < delta {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+            }
+            
+            for j in 0..=n {
+                if used[j] {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            
+            j0 = j1;
+            if p[j0] == 0 {
+                break;
+            }
+        }
+        
+        loop {
+            let j1 = way[j0];
+            
+            p[j0] = p[j1];
+            j0 = j1;
+            
+            if j0 == 0 {
+                break;
+            }
+        }
+    }
+    
+    let mut assignment = vec![0_usize; n];
+    for j in 1..=n {
+        if p[j] > 0 {
+            assignment[p[j] - 1] = j - 1;
+        }
+    }
+    
+    assignment
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum StrokeError {
     WrongDirection { angle_error: f32 },
     ShiftedTooFar { shift_dist: f32 },
     IncorrectShape { local_error: f32 },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CharacterError {
-    WrongOrder { expected: usize, actual: usize },
-    WrongProportion { source: ProportionConstraint, target: Constraint },
-    StrokeError { stroke: usize, error: StrokeError }
+    WrongOrder {
+        expected: usize,
+        actual: usize,
+    },
+    StrokeError {
+        stroke: usize,
+        error: StrokeError,
+    },
 }
 
 impl CharacterError {
     pub fn offset_strokes(&self, offset: usize) -> CharacterError {
         match self {
-            CharacterError::WrongOrder { expected, actual } =>
-                CharacterError::WrongOrder { expected: expected + offset, actual: actual + offset },
-            CharacterError::WrongProportion { source, target } =>
-                CharacterError::WrongProportion { source: source.offset_strokes(offset), target: *target },
-            CharacterError::StrokeError { stroke, error } =>
-                CharacterError::StrokeError { stroke: stroke + offset, error: *error }
+            CharacterError::WrongOrder { expected, actual } => CharacterError::WrongOrder {
+                expected: expected + offset,
+                actual: actual + offset,
+            },
+            CharacterError::StrokeError { stroke, error } => CharacterError::StrokeError {
+                stroke: stroke + offset,
+                error: *error,
+            },
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ImmediateError {
     IncorrectStrokeCount { expected: usize, actual: usize },
     FailedToMatchStroke { stroke: usize }
@@ -386,24 +456,57 @@ pub enum ImmediateError {
 impl ImmediateError {
     pub fn offset_strokes(&self, offset: usize) -> ImmediateError {
         match self {
-            ImmediateError::IncorrectStrokeCount { expected, actual } =>
-                ImmediateError::IncorrectStrokeCount { expected: expected + offset, actual: actual + offset },
-            ImmediateError::FailedToMatchStroke { stroke } =>
-                ImmediateError::FailedToMatchStroke { stroke: stroke + offset }
+            ImmediateError::IncorrectStrokeCount { expected, actual } => {
+                ImmediateError::IncorrectStrokeCount {
+                    expected: expected + offset,
+                    actual: actual + offset,
+                }
+            }
+            ImmediateError::FailedToMatchStroke { stroke } => ImmediateError::FailedToMatchStroke {
+                stroke: stroke + offset,
+            },
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GradingResult {
     Matched,
     ImmediateFail(ImmediateError),
     FailedMatch(Vec<CharacterError>)
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct GradingConfig {
+    pub min_scale: f32,
+    pub min_dist: f32,
+    pub max_dist: f32,
+    pub angle_weight: f32,
+    pub max_centroid_match_dist: f32,
+    pub max_avg_angle_error: f32,
+    pub max_centroid_error: f32,
+    pub max_local_error: f32,
+    pub neighbor_weight: f32,
+}
+
+impl Default for GradingConfig {
+    fn default() -> Self {
+        Self {
+            min_scale: 0.15,
+            min_dist: 0.03,
+            max_dist: 0.06,
+            angle_weight: 0.25,
+            max_centroid_match_dist: 0.50,
+            max_avg_angle_error: 0.65,
+            max_centroid_error: 0.18,
+            max_local_error: 0.25,
+            neighbor_weight: 0.65,
+        }
+    }
+}
+
 pub struct Character {
-    strokes: Vec<Stroke>,
-    constraints: Vec<ProportionConstraint>,
+    strokes: Vec<Stroke>
 }
 
 impl Character {
@@ -423,149 +526,187 @@ impl Character {
             
             strokes.push(Stroke::new(&normed_points, min_dist, max_dist));
         }
-        
-        let mut constraints: Vec<ProportionConstraint> = Vec::new();
-        for i in 0..strokes.len() {
-            for j in (i + 1)..strokes.len() {
-                let line_a = &strokes[i];
-                let line_b = &strokes[j];
-                
-                if line_a.is_line() && line_b.is_line() {
-                    let chord_a = line_a.chord.normalize();
-                    let chord_b = line_b.chord.normalize();
-                    
-                    if chord_a.dot(&chord_b).abs() >= 0.978 {
-                        let factor = line_a.length / line_b.length;
-                        let constraint = if factor < 0.95 {
-                            Constraint::Shorter
-                        } else if factor > 1.05 {
-                            Constraint::Longer
-                        } else {
-                            Constraint::Equal
-                        };
-                        
-                        constraints.push(ProportionConstraint {
-                            stroke_a: i,
-                            stroke_b: j,
-                            constraint
-                        });
-                    }
-                }
-            }
-        }
 
-        Character { strokes, constraints }
+        Character { strokes }
     }
     
-    pub fn grade(&self, target: &Character, angle_weight: f32) -> GradingResult {
-        if self.strokes.len() != target.strokes.len() {
+    fn compute_local_relational_shift(
+        &self,
+        target: &Character,
+        assignment: &[usize],
+        u_idx: usize,
+        t_idx: usize,
+    ) -> f32 {
+        let n = self.strokes.len();
+        
+        if n <= 1 {
+            return (self.strokes[u_idx].centroid - target.strokes[t_idx].centroid).magnitude();
+        }
+        
+        let mut neighbors: Vec<(usize, f32)> = (0..n)
+            .filter(|&k| k != u_idx)
+            .map(|k| {
+                let dist = self.strokes[u_idx]
+                    .centroid
+                    .distance(&self.strokes[k].centroid);
+                (k, dist)
+            })
+            .collect();
+        
+        neighbors.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        
+        let k_count = neighbors.len().min(3);
+        
+        let mut weighted_err_sum = 0.0;
+        let mut weight_sum = 0.0;
+        
+        for &(u_nbr, dist) in &neighbors[..k_count] {
+            let t_nbr = assignment[u_nbr];
+            
+            let user_rel_vec = self.strokes[u_idx].centroid - self.strokes[u_nbr].centroid;
+            let target_rel_vec = target.strokes[t_idx].centroid - target.strokes[t_nbr].centroid;
+            
+            let rel_err = (user_rel_vec - target_rel_vec).magnitude();
+            
+            let weight = 1.0 / (dist + 0.15);
+            
+            weighted_err_sum += rel_err * weight;
+            weight_sum += weight;
+        }
+        
+        weighted_err_sum / weight_sum
+    }
+
+    pub fn grade(&self, target: &Character, config: &GradingConfig) -> GradingResult {
+        let n = self.strokes.len();
+        
+        if n != target.strokes.len() {
             return GradingResult::ImmediateFail(ImmediateError::IncorrectStrokeCount {
                 expected: target.strokes.len(),
-                actual: self.strokes.len()
+                actual: n,
             });
         }
-
-        let mut possible_matches = Vec::with_capacity(self.strokes.len());
-        for (i, stroke) in self.strokes.iter().enumerate() {
-            for (j, target_stroke) in target.strokes.iter().enumerate() {
-                let center_dist = stroke.centroid.distance(&target_stroke.centroid);
-                if center_dist < 0.5 {
-                    let metrics = stroke.dtw(target_stroke, angle_weight);
-                    possible_matches.push((i, j, metrics));
+        
+        const UNMATCHABLE_COST: f32 = 1e5;
+        
+        let mut metrics_matrix = vec![vec![None; n]; n];
+        let mut cost_matrix = vec![vec![UNMATCHABLE_COST; n]; n];
+        
+        for i in 0..n {
+            for j in 0..n {
+                let center_dist = self.strokes[i]
+                    .centroid
+                    .distance(&target.strokes[j].centroid);
+                
+                if center_dist < config.max_centroid_match_dist {
+                    let metrics = self.strokes[i].bidirectional_dtw(
+                        &target.strokes[j],
+                        config.angle_weight
+                    );
+                    
+                    cost_matrix[i][j] = metrics.total_cost;
+                    metrics_matrix[i][j] = Some(metrics);
                 }
             }
         }
         
-        possible_matches.sort_by(|a, b| {
-            a.2.total_cost.partial_cmp(&b.2.total_cost).unwrap()
-        });
+        let mut assignment = solve_hungarian(&cost_matrix);
         
-        let mut source_matched = vec![false; self.strokes.len()];
-        let mut target_matched = vec![false; target.strokes.len()];
-        
-        let mut matches = Vec::with_capacity(self.strokes.len());
-        
-        for (i, j, metrics) in possible_matches {
-            if !source_matched[i] && !target_matched[j] {
-                source_matched[i] = true;
-                target_matched[j] = true;
-                matches.push((i, j, metrics));
+        for (i, &j) in assignment.iter().enumerate() {
+            if cost_matrix[i][j] >= UNMATCHABLE_COST || metrics_matrix[i][j].is_none() {
+                return GradingResult::ImmediateFail(ImmediateError::FailedToMatchStroke {
+                    stroke: i,
+                });
             }
         }
         
-        for (i, matched) in source_matched.iter().enumerate() {
-            if !matched {
-                return GradingResult::ImmediateFail(ImmediateError::FailedToMatchStroke {
-                    stroke: i
-                });
+        if n >= 2 && config.neighbor_weight > 0.0 {
+            for _pass in 0..2 {
+                let mut improved = false;
+                
+                for i in 0..n {
+                    for k in (i + 1)..n {
+                        let j = assignment[i];
+                        let l = assignment[k];
+                        
+                        if metrics_matrix[i][l].is_none() || metrics_matrix[k][j].is_none() {
+                            continue;
+                        }
+                        
+                        let curr_shape = cost_matrix[i][j] + cost_matrix[k][l];
+                        let swap_shape = cost_matrix[i][l] + cost_matrix[k][j];
+                        
+                        let curr_rel =
+                            self.compute_local_relational_shift(target, &assignment, i, j)
+                                + self.compute_local_relational_shift(target, &assignment, k, l);
+                        
+                        let mut swapped_assignment = assignment.clone();
+                        swapped_assignment[i] = l;
+                        swapped_assignment[k] = j;
+                        
+                        let swap_rel =
+                            self.compute_local_relational_shift(target, &swapped_assignment, i, l)
+                                + self.compute_local_relational_shift(target, &swapped_assignment, k, j);
+                        
+                        let curr_total = curr_shape + config.neighbor_weight * curr_rel;
+                        let swap_total = swap_shape + config.neighbor_weight * swap_rel;
+                        
+                        if swap_total + 1e-4 < curr_total {
+                            assignment = swapped_assignment;
+                            improved = true;
+                        }
+                    }
+                }
+                
+                if !improved {
+                    break;
+                }
             }
         }
         
         let mut errors = Vec::new();
-        for (i, j, metrics) in &matches {
+        for (i, &j) in assignment.iter().enumerate() {
+            let metrics = metrics_matrix[i][j].as_ref().unwrap();
+            
             if i != j {
-                errors.push(CharacterError::WrongOrder { expected: *j, actual: *i });
-            }
-            
-            if metrics.avg_angle_error > 0.65 {
-                errors.push(CharacterError::StrokeError {
-                    stroke: *i,
-                    error: StrokeError::WrongDirection { angle_error: metrics.avg_angle_error }
+                errors.push(CharacterError::WrongOrder {
+                    expected: j,
+                    actual: i,
                 });
             }
             
-            if metrics.centroid_error > 0.15 {
-                errors.push(CharacterError::StrokeError {
-                    stroke: *i,
-                    error: StrokeError::ShiftedTooFar { shift_dist: metrics.centroid_error }
-                });
-            }
-            
-            if metrics.max_local_error > 0.25 {
-                errors.push(CharacterError::StrokeError {
-                    stroke: *i,
-                    error: StrokeError::IncorrectShape { local_error: metrics.max_local_error }
-                });
-            }
-        }
-        
-        for target_constraint in &target.constraints {
-            let target_a = target_constraint.stroke_a;
-            let target_b = target_constraint.stroke_b;
-            
-            let mut source_a = 0;
-            let mut source_b = 0;
-            for (source, target, _) in &matches {
-                if *target == target_a {
-                    source_a = *source;
-                }
+            if metrics.is_reversed || metrics.avg_angle_error > config.max_avg_angle_error {
+                let reported_angle_err = if metrics.is_reversed {
+                    2.0 - metrics.avg_angle_error
+                } else {
+                    metrics.avg_angle_error
+                };
                 
-                if *target == target_b {
-                    source_b = *source;
-                }
+                errors.push(CharacterError::StrokeError {
+                    stroke: i,
+                    error: StrokeError::WrongDirection {
+                        angle_error: reported_angle_err,
+                    },
+                });
             }
             
-            let source_stroke_a = &self.strokes[source_a];
-            let source_stroke_b = &self.strokes[source_b];
-            let factor = source_stroke_a.length / source_stroke_b.length;
-            
-            let source_constraint = if factor < 0.9 {
-                Constraint::Shorter
-            } else if factor > 1.1 {
-                Constraint::Longer
-            } else {
-                Constraint::Equal
-            };
-            
-            if source_constraint != target_constraint.constraint {
-                errors.push(CharacterError::WrongProportion {
-                    source: ProportionConstraint {
-                        stroke_a: source_a,
-                        stroke_b: source_b,
-                        constraint: source_constraint
+            let local_shift = self.compute_local_relational_shift(target, &assignment, i, j);
+            if local_shift > config.max_centroid_error {
+                errors.push(CharacterError::StrokeError {
+                    stroke: i,
+                    error: StrokeError::ShiftedTooFar {
+                        shift_dist: local_shift,
                     },
-                    target: target_constraint.constraint
-                })
+                });
+            }
+            
+            if metrics.max_local_error > config.max_local_error {
+                errors.push(CharacterError::StrokeError {
+                    stroke: i,
+                    error: StrokeError::IncorrectShape {
+                        local_error: metrics.max_local_error,
+                    },
+                });
             }
         }
         
@@ -586,7 +727,7 @@ impl Word {
         Word { raw_strokes }
     }
     
-    pub fn grade(&self, targets: &[Character], min_dist: f32, max_dist: f32, angle_weight: f32) -> GradingResult {
+    pub fn grade(&self, targets: &[Character], config: &GradingConfig) -> GradingResult {
         let total_strokes = targets.iter().map(|c| c.strokes.len()).sum();
         
         if self.raw_strokes.len() != total_strokes {
@@ -604,9 +745,9 @@ impl Word {
             let strokes = &self.raw_strokes[stroke_range];
             let split_character = Character::new(
                 strokes.to_vec(),
-                0.15,
-                min_dist,
-                max_dist
+                config.min_scale,
+                config.min_dist,
+                config.max_dist
             );
             pairs.push((stroke_offset, split_character, target));
             
@@ -615,7 +756,7 @@ impl Word {
         
         let mut errors = Vec::new();
         for (stroke_offset, split_character, target) in pairs {
-            match split_character.grade(target, angle_weight) {
+            match split_character.grade(target, config) {
                 GradingResult::Matched => (),
                 GradingResult::FailedMatch(errs) => {
                     for err in errs {
@@ -643,11 +784,18 @@ impl Word {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const MIN_SCALE: f32 = 0.15;
-    const MIN_DIST: f32 = 0.03;
-    const MAX_DIST: f32 = 0.06;
-    const ANGLE_WEIGHT: f32 = 0.25;
+    
+    const CONFIG: GradingConfig = GradingConfig {
+        min_scale: 0.15,
+        min_dist: 0.03,
+        max_dist: 0.06,
+        angle_weight: 0.25,
+        max_centroid_match_dist: 0.50,
+        max_avg_angle_error: 0.65,
+        max_centroid_error: 0.18,
+        max_local_error: 0.25,
+        neighbor_weight: 0.65,
+    };
 
     fn pts(coords: &[(f32, f32)]) -> Vec<Point> {
         coords.iter().map(|&(x, y)| Point::new(x, y)).collect()
@@ -661,9 +809,9 @@ mod tests {
                 pts(&[(0.5, 0.10), (0.5, 0.85)]), // 1: vertical
                 pts(&[(0.1, 0.85), (0.9, 0.85)]), // 2: long horizontal (len 0.8)
             ],
-            MIN_SCALE,
-            MIN_DIST,
-            MAX_DIST,
+            CONFIG.min_scale,
+            CONFIG.min_dist,
+            CONFIG.max_dist,
         )
     }
 
@@ -675,9 +823,9 @@ mod tests {
                 pts(&[(0.5, 0.10), (0.5, 0.85)]), // 1: vertical
                 pts(&[(0.3, 0.85), (0.7, 0.85)]), // 2: short horizontal (len 0.4)
             ],
-            MIN_SCALE,
-            MIN_DIST,
-            MAX_DIST,
+            CONFIG.min_scale,
+            CONFIG.min_dist,
+            CONFIG.max_dist,
         )
     }
 
@@ -691,11 +839,10 @@ mod tests {
             (0.5, 0.5),   // end -> kept & subdivided
         ]);
 
-        let stroke = Stroke::new(&raw, MIN_DIST, MAX_DIST);
+        let stroke = Stroke::new(&raw, CONFIG.min_dist, CONFIG.max_dist);
 
         // Total length is 1.0; with max_dist = 0.06, should have ~18 points
         assert!(stroke.points.len() >= 16);
-        assert!((stroke.length - 1.0).abs() < 1e-4);
 
         // Verify the sharp corner (0.5, 0.0) was preserved exactly
         assert!(stroke.points.iter().any(|p| p.distance(&Point::new(0.5, 0.0)) < 1e-5));
@@ -712,12 +859,12 @@ mod tests {
                 pts(&[(150.0, 210.0), (150.0, 285.0)]),
                 pts(&[(110.0, 285.0), (190.0, 285.0)]),
             ],
-            MIN_SCALE,
-            MIN_DIST,
-            MAX_DIST,
+            CONFIG.min_scale,
+            CONFIG.min_dist,
+            CONFIG.max_dist,
         );
 
-        assert!(matches!(user.grade(&target, ANGLE_WEIGHT), GradingResult::Matched));
+        assert!(matches!(user.grade(&target, &CONFIG), GradingResult::Matched));
     }
 
     #[test]
@@ -731,12 +878,12 @@ mod tests {
                 pts(&[(0.3, 0.35), (0.7, 0.35)]),
                 pts(&[(0.1, 0.85), (0.9, 0.85)]),
             ],
-            MIN_SCALE,
-            MIN_DIST,
-            MAX_DIST,
+            CONFIG.min_scale,
+            CONFIG.min_dist,
+            CONFIG.max_dist,
         );
 
-        match user.grade(&target, ANGLE_WEIGHT) {
+        match user.grade(&target, &CONFIG) {
             GradingResult::FailedMatch(errors) => {
                 assert!(errors.iter().any(|e| matches!(
                     e,
@@ -762,12 +909,12 @@ mod tests {
                 pts(&[(0.5, 0.10), (0.5, 0.85)]),
                 pts(&[(0.9, 0.85), (0.1, 0.85)]), // reversed!
             ],
-            MIN_SCALE,
-            MIN_DIST,
-            MAX_DIST,
+            CONFIG.min_scale,
+            CONFIG.min_dist,
+            CONFIG.max_dist,
         );
 
-        match user.grade(&target, ANGLE_WEIGHT) {
+        match user.grade(&target, &CONFIG) {
             GradingResult::FailedMatch(errors) => {
                 assert!(errors.iter().any(|e| matches!(
                     e,
@@ -778,25 +925,6 @@ mod tests {
                 )));
             }
             _ => panic!("Expected FailedMatch with WrongDirection"),
-        }
-    }
-
-    #[test]
-    fn test_tu_vs_shi_proportion_error() {
-        let target = char_tu();
-        let user_wrote_shi = char_shi();
-
-        match user_wrote_shi.grade(&target, ANGLE_WEIGHT) {
-            GradingResult::FailedMatch(errors) => {
-                assert!(errors.iter().any(|e| matches!(
-                    e,
-                    CharacterError::WrongProportion {
-                        target: Constraint::Shorter,
-                        ..
-                    }
-                )));
-            }
-            _ => panic!("Writing 士 instead of 土 should fail proportion check"),
         }
     }
 
@@ -816,7 +944,7 @@ mod tests {
             pts(&[(2.7, 0.85), (2.3, 0.85)]), // global stroke index 5
         ]);
 
-        match word.grade(&targets, MIN_DIST, MAX_DIST, ANGLE_WEIGHT) {
+        match word.grade(&targets, &CONFIG) {
             GradingResult::FailedMatch(errors) => {
                 assert!(errors.iter().any(|e| matches!(
                     e,
