@@ -2,3 +2,5 @@ hanzi-grader/target/
 hanzi-grader/data/
 
 hanzi-deck/venv/
+hanzi-deck/data/
+hanzi-deck/__pycache__/

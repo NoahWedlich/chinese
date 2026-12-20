@@ -1,0 +1,39 @@
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hanzi-deck"
+version = "0.1.0"
+description = "Dependency-ordered Chinese Anki deck generator"
+requires-python = ">=3.11"
+dependencies = [
+    "edge-tts>=7.4",
+    "genanki>=0.13",
+    "jieba>=0.42",
+    "opencc-python-reimplemented>=0.1.7",
+    "ortools>=9.10",
+    "pypinyin>=0.51",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+nlp = [
+    "hanlp>=2.1",
+    "torch>=2.3",
+    "transformers>=5.27",
+]
+dev = [
+    "ruff>=0.6"
+]
+
+[project.scripts]
+hanzi-deck = "hanzi_deck.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

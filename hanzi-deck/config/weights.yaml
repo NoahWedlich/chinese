@@ -1,0 +1,46 @@
+
+paths:
+  raw_dir: "hanzi-deck/data/raw"
+  media_dir: "hanzi-deck/data/media"
+  
+  db_path: "hanzi-deck/data/hanzi.db"
+  
+  output: "hanzi-deck/data/output/chinese.apkg"
+  
+scoring:
+  spoken_weight: 0.65
+  written_weight: 0.35
+  
+  zipf_floor: 1.0
+  zipf_min: 1.0
+  zipf_max: 7.5
+  
+  sublist_decay: 0.5
+  
+scheduler:
+  notes_per_session: 30
+  vocab_per_session: 25
+  
+  candidate_pool_multiplier: 3
+  
+  cover_old_word_weight: 2.0
+  cover_new_word_weight: 10.0
+  naturalness_weight: 4.0
+  
+  vocab_card_delay: 4
+  sentence_card_delay: 3
+  
+sentences:
+  min_chars: 4
+  max_chars: 20
+  
+  tier_weights:
+    1: 1.00
+    2: 0.90
+    3: 0.75
+    4: 0.70
+    
+tts:
+  voice: "zh-CN-YunjianNeural"
+  rate: "-5%"
+  pitch: "-10Hz"
