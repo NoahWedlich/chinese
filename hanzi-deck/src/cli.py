@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from config import AppConfig
-from db import connect_db
+from db import AppDatabase
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,9 +47,9 @@ def main() -> None:
     args = parse_args()
     
     cfg = AppConfig.load(args.config)
-    conn = connect_db(cfg.resolve_path("db_path"))
     
-    conn.close()
+    db = AppDatabase(cfg.resolve_path("db_path"))
+    db.close()
     
     print(f"Initialized database at {cfg.resolve_path('db_path')}")
     

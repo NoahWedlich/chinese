@@ -17,6 +17,16 @@ scoring:
   
   sublist_decay: 0.5
   
+  hsk_bonuses:
+    band_1: 0.30
+    band_2: 0.25
+    band_3: 0.20
+    band_4: 0.15
+    band_5: 0.10
+    band_6: 0.05
+    band_7_9: 0.02
+    fallback: 0.02
+
 scheduler:
   notes_per_session: 30
   vocab_per_session: 25

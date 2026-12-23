@@ -21,10 +21,7 @@ class VocabularyEntry:
     english_definitions: list[str] = field(default_factory=list)
     """List of all English definitions for the entry"""
     
-    meaning_id: int = 1
-    """Unique identifier to distinguish between homographs"""
-    
-    part_of_speech: str | None = None
+    part_of_speech: list[str] = field(default_factory=list)
     """Part of speech for the entry"""
     
     tags: list[str] = field(default_factory=list)
@@ -46,7 +43,7 @@ class VocabularyEntry:
     @property
     def node_id(self) -> str:
         """Unique identifier for the entry"""
-        return f"{self.hanzi}-{self.pinyin_lexical}-{self.meaning_id}"
+        return f"{self.hanzi}-{self.pinyin_lexical}"
         
     @property
     def is_single_char(self) -> bool:
@@ -79,6 +76,9 @@ class WordEntry(VocabularyEntry):
     
     mnemonic: str | None = None
     """Mnemonic to help remember the word"""
+    
+    classifiers: list[str] = field(default_factory=list)
+    """List of classifiers associated with the word"""
     
 @dataclass(slots=True)
 class IdiomEntry(VocabularyEntry):

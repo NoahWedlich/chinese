@@ -41,13 +41,13 @@ class AppDatabase:
             pinyin_tonal        TEXT NOT NULL,
             english_simple      TEXT NOT NULL,
             english_definitions TEXT NOT NULL DEFAULT '[]',
-            meaning_id          INTEGER NOT NULL,
-            part_of_speech      TEXT,
+            part_of_speech      TEXT NOT NULL DEFAULT '[]',
             tags                TEXT NOT NULL DEFAULT '[]',
             sublist_bonuses     TEXT NOT NULL DEFAULT '[]',
             score_spoken        REAL,
             score_written       REAL,
-            base_priority       REAL NOT NULL DEFAULT 0.0
+            base_priority       REAL NOT NULL DEFAULT 0.0,
+            classifiers         TEXT NOT NULL DEFAULT '[]'
         );
 
         CREATE TABLE IF NOT EXISTS dependencies (
@@ -119,11 +119,11 @@ class AppDatabase:
         """Close the database connection."""
         self.conn.close()
         
-    def __node_guid(self, node_type: str, node_id: str) -> str:
+    def _node_guid(self, node_type: str, node_id: str) -> str:
         """Generate a GUID for a node based on its type and ID."""
         return genanki.guid_for("hanzi-deck", node_type, node_id)
         
-    def __extract_llm_payload(self, entry: VocabularyEntry | SentenceEntry) -> dict[str, Any]:
+    def _extract_llm_payload(self, entry: VocabularyEntry | SentenceEntry) -> dict[str, Any]:
         """Extract the relevant fields from an entry for LLM caching."""
         
         if isinstance(entry, WordEntry):
@@ -149,7 +149,7 @@ class AppDatabase:
             
         return {k: v for k, v in raw.items() if v is not None}
         
-    def __upsert_llm_cache(
+    def _upsert_llm_cache(
         self,
         target_id: str,
         prompt_version: str,
@@ -181,7 +181,7 @@ class AppDatabase:
     def upsert_llm_cache(self, target_id: str, prompt_version: str, payload: dict[str, Any]) -> None:
         """Insert or update an LLM cache entry."""
         with self.conn:
-            self.__upsert_llm_cache(target_id, prompt_version, payload)
+            self._upsert_llm_cache(target_id, prompt_version, payload)
         
     def get_llm_cache(
         self,
@@ -269,17 +269,19 @@ class AppDatabase:
             for entry in entries:
                 if isinstance(entry, WordEntry):
                     node_type = "word"
+                    classifiers = json.dumps(entry.classifiers, ensure_ascii=False)
                 elif isinstance(entry, IdiomEntry):
                     node_type = "idiom"
+                    classifiers = json.dumps([], ensure_ascii=False)
                 else:
                     raise ValueError(f"Unsupported entry type: {type(entry)}")
                     
                 self.conn.execute(
                     """
                     INSERT INTO vocab_nodes (
-                        node_id, guid, node_type, hanzi, pinyin_lexical, pinyin_tonal,
-                        english_simple, english_definitions, meaning_id, part_of_speech,
-                        tags, sublist_bonuses, score_spoken, score_written, base_priority
+                        node_id, guid, node_type, hanzi, pinyin_lexical, pinyin_tonal, english_simple,
+                        english_definitions, part_of_speech, tags, sublist_bonuses, score_spoken,
+                        score_written, base_priority, classifiers
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(node_id) DO UPDATE SET
@@ -289,41 +291,41 @@ class AppDatabase:
                         pinyin_tonal        = excluded.pinyin_tonal,
                         english_simple      = excluded.english_simple,
                         english_definitions = excluded.english_definitions,
-                        meaning_id          = excluded.meaning_id,
                         part_of_speech      = excluded.part_of_speech,
                         tags                = excluded.tags,
                         sublist_bonuses     = excluded.sublist_bonuses,
                         score_spoken        = excluded.score_spoken,
                         score_written       = excluded.score_written,
-                        base_priority       = excluded.base_priority
+                        base_priority       = excluded.base_priority,
+                        classifiers         = excluded.classifiers
                     """,
                     (
                         
                         entry.node_id,
-                        self.__node_guid(node_type, entry.node_id),
+                        self._node_guid(node_type, entry.node_id),
                         node_type,
                         entry.hanzi,
                         entry.pinyin_lexical,
                         entry.pinyin_tonal,
                         entry.english_simple,
                         json.dumps(entry.english_definitions, ensure_ascii=False),
-                        entry.meaning_id,
-                        entry.part_of_speech,
+                        json.dumps(entry.part_of_speech or [], ensure_ascii=False),
                         json.dumps(entry.tags, ensure_ascii=False),
                         json.dumps(entry.sublist_bonuses, ensure_ascii=False),
                         entry.score_spoken,
                         entry.score_written,
-                        priority_map.get(entry.node_id, 0.0)
+                        priority_map.get(entry.node_id, 0.0),
+                        classifiers
                     )
                 )
                 
-                self.__upsert_llm_cache(
+                self._upsert_llm_cache(
                     target_id=entry.node_id,
                     prompt_version=prompt_version,
-                    payload=self.__extract_llm_payload(entry)
+                    payload=self._extract_llm_payload(entry)
                 )
                 
-    def __hydrate_vocab_row(self, row: sqlite3.Row) -> WordEntry | IdiomEntry:
+    def _hydrate_vocab_row(self, row: sqlite3.Row) -> WordEntry | IdiomEntry:
         """Convert a database row into a VocabularyEntry."""
         
         if "payload" in row.keys() and row["payload"] is not None:
@@ -337,8 +339,7 @@ class AppDatabase:
             "pinyin_tonal":        row["pinyin_tonal"],
             "english_simple":      row["english_simple"],
             "english_definitions": json.loads(row["english_definitions"]),
-            "meaning_id":          row["meaning_id"],
-            "part_of_speech":      row["part_of_speech"],
+            "part_of_speech":      json.loads(row["part_of_speech"]),
             "tags":                json.loads(row["tags"]),
             "sublist_bonuses":     json.loads(row["sublist_bonuses"]),
             "score_spoken":        row["score_spoken"],
@@ -352,6 +353,7 @@ class AppDatabase:
                 **common,
                 hint=llm_payload.get("hint"),
                 mnemonic=llm_payload.get("mnemonic"),
+                classifiers=json.loads(row["classifiers"]),
             )
         elif row["node_type"] == "idiom":
             return IdiomEntry(
@@ -396,7 +398,7 @@ class AppDatabase:
                     filter_args + batch
                 ).fetchall())
             
-        return {row["node_id"]: self.__hydrate_vocab_row(row) for row in rows}
+        return {row["node_id"]: self._hydrate_vocab_row(row) for row in rows}
         
     def update_vocab_dependencies(self, edges: Iterable[tuple[str, str]]) -> None:
         """Update the dependencies between vocabulary entries."""
@@ -453,7 +455,7 @@ class AppDatabase:
                     """,
                     (
                         entry.node_id,
-                        self.__node_guid("sentence", entry.node_id),
+                        self._node_guid("sentence", entry.node_id),
                         entry.hanzi,
                         entry.pinyin,
                         entry.english,
@@ -479,10 +481,10 @@ class AppDatabase:
                         ((entry.node_id, comp_id) for comp_id in entry.component_ids)
                     )
                     
-                self.__upsert_llm_cache(
+                self._upsert_llm_cache(
                     target_id=entry.node_id,
                     prompt_version=prompt_version,
-                    payload=self.__extract_llm_payload(entry)
+                    payload=self._extract_llm_payload(entry)
                 )
         
     def load_sentence_entries(
